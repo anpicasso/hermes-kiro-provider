@@ -583,6 +583,17 @@ def auth_handler(action: str, args: Any) -> bool:
         priority=getattr(args, "priority", None),
     )
     print("Added Kiro OAuth credentials to the Hermes credential pool.")
+    from agent.credential_pool import load_pool
+
+    if len(load_pool(PROVIDER).entries()) > 1:
+        print(
+            "Warning: Multiple Kiro accounts are configured. "
+            "Hermes does not switch accounts when included credits run out; "
+            "usage-based rotation happens only when Kiro returns a usage-limit error. "
+            "If extra usage is enabled, the current account may incur additional charges "
+            "before that happens—even if another account still has included credits. "
+            "To avoid these charges, disable extra usage in each account’s Kiro settings."
+        )
     return True
 
 

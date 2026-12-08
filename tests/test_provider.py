@@ -33,6 +33,43 @@ def _register_local_profile():
     return provider
 
 
+@pytest.mark.parametrize("existing", [0, 1, 2])
+def test_account_warning_after_successful_add(monkeypatch, capsys, env, existing):
+    for index in range(existing):
+        credentials.persist_credentials(credentials.Credentials(
+            f"token-{index}", f"refresh-{index}", "id", "secret", "us-east-1",
+            BUILDER_ID_START_URL, time.time() + 3600,
+        ))
+    monkeypatch.setattr(credentials, "prompt_login_inputs", lambda *_: (BUILDER_ID_START_URL, "us-east-1"))
+    monkeypatch.setattr(credentials, "_device_login", lambda *_: (
+        credentials.Credentials("new-token", "new-refresh", "id", "secret", "us-east-1",
+                                BUILDER_ID_START_URL, time.time() + 3600), "url", "code",
+    ))
+    assert credentials.auth_handler("add", SimpleNamespace())
+    output = capsys.readouterr().out
+    warning = "Warning: Multiple Kiro accounts are configured."
+    assert (warning in output) == (existing > 0)
+    if existing:
+        assert output.index("Added Kiro") < output.index(warning)
+        assert "disable extra usage" in output
+    from agent.credential_pool import load_pool
+    pool = load_pool("kiro")
+    assert len(pool.entries()) == existing + 1
+    first, second = pool.select(), pool.select()
+    assert first is not None and second is not None
+    assert first.id == second.id  # fill_first, not round-robin
+
+
+def test_failed_add_does_not_warn(monkeypatch, capsys):
+    monkeypatch.setattr(credentials, "prompt_login_inputs", lambda *_: (BUILDER_ID_START_URL, "us-east-1"))
+    def fail(*args, **kwargs):
+        raise KiroAuthError("Login failed")
+    monkeypatch.setattr(credentials, "login", fail)
+    with pytest.raises(KiroAuthError):
+        credentials.auth_handler("add", SimpleNamespace())
+    assert "Warning:" not in capsys.readouterr().out
+
+
 def test_start_url_is_strict_and_region_maps():
     assert validate_start_url(BUILDER_ID_START_URL) == BUILDER_ID_START_URL
     assert validate_start_url("https://d-abc.awsapps.com/start/") == "https://d-abc.awsapps.com/start"
