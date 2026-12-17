@@ -654,7 +654,10 @@ class KiroClient:
 
         buffer = EventStreamBuffer()
         try:
-            while raw := response.read(8192):
+            # read1 returns as soon as any bytes arrive; read(n) can block until n bytes or EOF,
+            # which holds back small reasoning/text frames on a slow model.
+            read = getattr(response, "read1", None) or response.read
+            while raw := read(8192):
                 buffer.add_data(raw)
                 while True:
                     try:
@@ -718,6 +721,9 @@ class KiroClient:
             if event == "assistantResponseEvent" and isinstance(data.get("content"), str) and data["content"]:
                 yield _chunk(model, {"role": "assistant" if not sent else None, "content": data["content"]})
                 sent = True
+            elif event == "reasoningContentEvent" and isinstance(data.get("text"), str) and data["text"]:
+                # Reasoning is neither content nor a completed reply: it does not set `sent`.
+                yield _chunk(model, {"reasoning_content": data["text"]})
             elif event == "toolUseEvent":
                 self._add_tool_event(calls, data)
             elif event in {"metadataEvent", "messageMetadataEvent"}:
@@ -744,6 +750,7 @@ class KiroClient:
 
     def _complete(self, model: str, body: dict) -> _AwaitableResponse:
         text: list[str] = []
+        reasoning: list[str] = []
         tool_calls: list[SimpleNamespace] = []
         finish = "stop"
         usage = None
@@ -757,8 +764,11 @@ class KiroClient:
             delta = choice.delta
             if content := getattr(delta, "content", None):
                 text.append(content)
+            if thought := getattr(delta, "reasoning_content", None):
+                reasoning.append(thought)
             tool_calls.extend(getattr(delta, "tool_calls", None) or [])
             finish = choice.finish_reason or finish
-        message = SimpleNamespace(role="assistant", content="".join(text) or None, tool_calls=tool_calls or None, reasoning=None, reasoning_content=None, reasoning_details=None)
+        thinking = "".join(reasoning) or None
+        message = SimpleNamespace(role="assistant", content="".join(text) or None, tool_calls=tool_calls or None, reasoning=thinking, reasoning_content=thinking, reasoning_details=None)
         usage = usage or _token_usage({})
         return _AwaitableResponse(model=model, choices=[SimpleNamespace(index=0, message=message, finish_reason=finish)], usage=usage)
