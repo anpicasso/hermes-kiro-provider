@@ -14,6 +14,8 @@ if str(_HERE) not in sys.path:
 
 from client import KiroClient, build_usage_snapshot, get_usage_limits, list_model_ids  # noqa: E402
 from credentials import auth_handler, refresh_credential  # noqa: E402
+# Rotation-stable Kiro conversationId; Kiro routes GPT/Grok/Kimi prompt caches by it.
+from translate import conversation_id_for_scope as _conversation_id_for_scope  # noqa: E402
 
 _FALLBACK_MODELS = ("claude-sonnet-4.5", "claude-haiku-4.5", "gpt-5.6-terra")
 _CATALOG_MODELS = _FALLBACK_MODELS
@@ -57,6 +59,23 @@ def _catalog_models() -> tuple[str, ...]:
 
 
 class KiroProfile(ProviderProfile):
+    def build_extra_body(self, *, session_id=None, **context):
+        extra = dict(super().build_extra_body(session_id=session_id, **context) or {})
+        if isinstance(session_id, str) and session_id.strip():
+            extra["conversation_id"] = _conversation_id_for_scope(session_id.strip())
+        return extra
+
+    def build_api_kwargs_extras(self, *, reasoning_config=None, session_id=None, cache_scope_id=None, **context):
+        # Overriding this hook makes Hermes treat the profile as handling reasoning itself,
+        # so forward the config the way the client reads it (extra_body["reasoning"]).
+        extra: dict = {}
+        if isinstance(reasoning_config, dict) and reasoning_config:
+            extra["reasoning"] = dict(reasoning_config)
+        scope = cache_scope_id or session_id
+        if isinstance(scope, str) and scope.strip():
+            extra["conversation_id"] = _conversation_id_for_scope(scope.strip())
+        return extra, {}
+
     @property
     def fallback_models(self) -> tuple[str, ...]:
         # Core reads fallback_models directly for non-api-key provider pickers.
