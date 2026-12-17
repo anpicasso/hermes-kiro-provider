@@ -99,6 +99,38 @@ def test_login_selector_moves_with_arrow_keys_and_fallback_is_spaced():
     assert "\n  1. AWS Builder ID\n  2. IAM Identity Center\n  3. Google\n  4. GitHub\n\n" in prompts[0]
 
 
+@pytest.mark.parametrize("model", ["gpt-5.6-terra", "claude-sonnet-5.5"])
+@pytest.mark.parametrize("follow_up", [False, True])
+def test_hermes_transport_keeps_instructions_once(monkeypatch, env, model, follow_up):
+    from agent.transports.chat_completions import ChatCompletionsTransport
+
+    profile = _register_local_profile().profile
+    messages = [{"role": "system", "content": "Keep this instruction."},
+                {"role": "user", "content": "hello"}]
+    if follow_up:
+        messages.extend([{"role": "assistant", "content": "hi"}, {"role": "user", "content": "next"}])
+    kwargs = ChatCompletionsTransport().build_kwargs(
+        model, messages, provider_profile=profile, provider_name="kiro", base_url=profile.base_url,
+        session_id="scope",
+    )
+    instance = client.KiroClient()
+    monkeypatch.setattr(instance, "_stream", lambda model, body: body)
+    state = instance.chat.completions.create(**kwargs, stream=True)["conversationState"]
+    first = state["history"][0] if follow_up else state["currentMessage"]
+    assert first["userInputMessage"]["content"] == "Keep this instruction.\n\nhello"
+    assert json.dumps(state).count("Keep this instruction.") == 1
+
+
+def test_tool_continuation_keeps_pending_instructions():
+    body = build_request([
+        {"role": "system", "content": "first"}, {"role": "developer", "content": "second"},
+        {"role": "assistant", "tool_calls": [{"id": "a", "function": {"name": "lookup"}}]},
+        {"role": "tool", "tool_call_id": "a", "content": "result"},
+    ], [], "gpt-5.6-terra", None)
+    message = body["conversationState"]["currentMessage"]["userInputMessage"]
+    assert message["content"].startswith("first\n\nsecond\n\n")
+
+
 def test_request_hoists_system_and_never_sends_empty_user_content():
     request = build_request([
         {"role": "system", "content": "Be concise."},
@@ -811,6 +843,8 @@ def test_credentials_and_cache_follow_hermes_profile_context(monkeypatch, tmp_pa
 
     alpha = tmp_path / "profiles" / "alpha"
     beta = tmp_path / "profiles" / "beta"
+    alpha.mkdir(parents=True)
+    beta.mkdir(parents=True)
     monkeypatch.setenv("HERMES_HOME", str(alpha))
     token_alpha = set_hermes_home_override(alpha)
     try:
