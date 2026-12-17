@@ -235,8 +235,9 @@ def build_request(
     max_cache_checkpoints: int = _MAX_CACHE_CHECKPOINTS,
     min_cache_tokens: int = 1024,
 ) -> dict:
-    system = "\n\n".join(_text(m.get("content")) for m in messages if m.get("role") == "system").strip()
-    conversation = [m for m in messages if m.get("role") != "system"]
+    instruction_roles = ("system", "developer")
+    system = "\n\n".join(_text(m.get("content")) for m in messages if m.get("role") in instruction_roles).strip()
+    conversation = [m for m in messages if m.get("role") not in instruction_roles]
     current = conversation.pop() if conversation and conversation[-1].get("role") in {"user", "tool"} else {"role": "user", "content": ""}
     current_tools = [current] if current.get("role") == "tool" else []
     while current_tools and conversation and conversation[-1].get("role") == "tool":
@@ -269,15 +270,12 @@ def build_request(
         index += 1
 
     context: dict[str, Any] = {}
+    content = _TOOL if current_tools else _text(current.get("content"))
+    if system_pending:
+        content = f"{system_pending}\n\n{content}".strip()
+    user: dict[str, Any] = {"content": content or _EMPTY, "modelId": model, "origin": "KIRO_CLI"}
     if current_tools:
-        user: dict[str, Any] = {"content": _TOOL, "modelId": model, "origin": "KIRO_CLI"}
         context["toolResults"] = [_tool_result(message) for message in current_tools]
-    else:
-        content = _text(current.get("content"))
-        if system_pending:
-            content = f"{system_pending}\n\n{content}".strip()
-        content = content or _EMPTY
-        user = {"content": content, "modelId": model, "origin": "KIRO_CLI"}
     if images := _images(*(current_tools or [current])):
         user["images"] = images
     if specs := _tool_specs(tools, conversation + current_tools + ([] if current_tools else [current])):

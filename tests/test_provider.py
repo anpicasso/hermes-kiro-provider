@@ -99,6 +99,38 @@ def test_login_selector_moves_with_arrow_keys_and_fallback_is_spaced():
     assert "\n  1. AWS Builder ID\n  2. IAM Identity Center\n  3. Google\n  4. GitHub\n\n" in prompts[0]
 
 
+@pytest.mark.parametrize("model", ["gpt-5.6-terra", "claude-sonnet-5.5"])
+@pytest.mark.parametrize("follow_up", [False, True])
+def test_hermes_transport_keeps_instructions_once(monkeypatch, env, model, follow_up):
+    from agent.transports.chat_completions import ChatCompletionsTransport
+
+    profile = _register_local_profile().profile
+    messages = [{"role": "system", "content": "Keep this instruction."},
+                {"role": "user", "content": "hello"}]
+    if follow_up:
+        messages.extend([{"role": "assistant", "content": "hi"}, {"role": "user", "content": "next"}])
+    kwargs = ChatCompletionsTransport().build_kwargs(
+        model, messages, provider_profile=profile, provider_name="kiro", base_url=profile.base_url,
+        session_id="scope",
+    )
+    instance = client.KiroClient()
+    monkeypatch.setattr(instance, "_stream", lambda model, body: body)
+    state = instance.chat.completions.create(**kwargs, stream=True)["conversationState"]
+    first = state["history"][0] if follow_up else state["currentMessage"]
+    assert first["userInputMessage"]["content"] == "Keep this instruction.\n\nhello"
+    assert json.dumps(state).count("Keep this instruction.") == 1
+
+
+def test_tool_continuation_keeps_pending_instructions():
+    body = build_request([
+        {"role": "system", "content": "first"}, {"role": "developer", "content": "second"},
+        {"role": "assistant", "tool_calls": [{"id": "a", "function": {"name": "lookup"}}]},
+        {"role": "tool", "tool_call_id": "a", "content": "result"},
+    ], [], "gpt-5.6-terra", None)
+    message = body["conversationState"]["currentMessage"]["userInputMessage"]
+    assert message["content"].startswith("first\n\nsecond\n\n")
+
+
 def test_request_hoists_system_and_never_sends_empty_user_content():
     request = build_request([
         {"role": "system", "content": "Be concise."},
@@ -662,7 +694,7 @@ def test_idc_login_discovers_profile_before_persisting(monkeypatch, env):
     monkeypatch.setattr(credentials, "_device_login", lambda *_: (creds, "https://verify", "CODE"))
     calls = []
 
-    def discover(value):
+    def discover(value, **_):
         calls.append(value)
         value.profile_arn = arn
         return arn
@@ -709,7 +741,7 @@ def test_idc_login_does_not_persist_when_profile_discovery_fails(monkeypatch, en
         "https://example.awsapps.com/start", time.time() + 3600,
     )
     monkeypatch.setattr(credentials, "_device_login", lambda *_: (creds, "https://verify", "CODE"))
-    monkeypatch.setattr(client, "_ensure_profile_arn", lambda _: (_ for _ in ()).throw(KiroAuthError("no profile")))
+    monkeypatch.setattr(client, "_ensure_profile_arn", lambda _, **kw: (_ for _ in ()).throw(KiroAuthError("no profile")))
     with pytest.raises(KiroAuthError, match="no profile"):
         credentials.login("https://example.awsapps.com/start", "us-east-1")
     assert rows() == []
@@ -810,6 +842,8 @@ def test_credentials_and_cache_follow_hermes_profile_context(monkeypatch, tmp_pa
 
     alpha = tmp_path / "profiles" / "alpha"
     beta = tmp_path / "profiles" / "beta"
+    alpha.mkdir(parents=True)
+    beta.mkdir(parents=True)
     monkeypatch.setenv("HERMES_HOME", str(alpha))
     token_alpha = set_hermes_home_override(alpha)
     try:
@@ -1644,3 +1678,86 @@ def test_social_row_reaches_the_runtime_request_without_profile_discovery(monkey
     client.KiroClient()._open({"conversationState": {}})
     assert json.loads(sent["body"])["profileArn"] == ARN
     assert sent["headers"]["Authorization"] == "Bearer fake-access"
+
+
+IAM = ("https://example.awsapps.com/start", "us-east-1")
+EU_ARN = "arn:aws:codewhisperer:eu-central-1:000000000000:profile/team"
+
+
+def fake_iam(monkeypatch, eu=EU_ARN):
+    creds = credentials.Credentials("access", "refresh", "client", "secret", IAM[1], IAM[0], time.time() + 3600)
+    monkeypatch.setattr(credentials, "_device_login", lambda *_: (creds, "https://verify", "CODE"))
+
+    def management(*_, region):
+        arn = {"us-east-1": ARN, "eu-central-1": eu}[region]
+        return {"profiles": [{"profileArn": arn}] if arn else []}
+
+    monkeypatch.setattr(client, "_management", management)
+    return creds
+
+
+@pytest.mark.parametrize("entrypoint", ["native", "standalone", "single"])
+def test_iam_login_selects_without_prompting(monkeypatch, env, entrypoint):
+    import commands
+
+    fake_iam(monkeypatch, eu=None if entrypoint == "single" else EU_ARN)
+    monkeypatch.setattr("builtins.input", lambda _: pytest.fail("unexpected profile prompt"))
+    monkeypatch.setenv("KIRO_PROFILE_ARN", EU_ARN if entrypoint == "native" else ARN)
+    if entrypoint == "native":
+        monkeypatch.setattr(credentials, "prompt_login_inputs", lambda *_: IAM)
+        assert credentials.auth_handler("add", SimpleNamespace())
+    elif entrypoint == "standalone":
+        monkeypatch.setattr(sys, "argv", ["commands.py", "login", "--start-url", IAM[0], "--region", IAM[1], "--profile-arn", EU_ARN])
+        commands.main()
+    else:
+        credentials.login(*IAM)
+    (row,) = rows()
+    assert row.extra["profile_arn"] == (ARN if entrypoint == "single" else EU_ARN)
+    assert row.extra["region"] == IAM[1]
+
+
+@pytest.mark.parametrize("eu,requested", [(None, EU_ARN), (EU_ARN, "not-an-arn"), (ARN, ARN)])
+def test_iam_login_requires_a_discovered_region_valid_arn(monkeypatch, env, eu, requested):
+    fake_iam(monkeypatch, eu)
+    with pytest.raises(KiroAuthError, match="profile ARN"):
+        credentials.login(*IAM, profile_arn=requested)
+    assert rows() == []
+
+
+def test_iam_login_prompts_for_a_number_without_a_default(monkeypatch, env, capsys):
+    fake_iam(monkeypatch)
+    tty = io.StringIO("2\n")
+    tty.isatty = lambda: True
+    monkeypatch.setattr(sys, "stdin", tty)
+    credentials.login(*IAM)
+    assert f"1. {EU_ARN}\n  2. {ARN}" in capsys.readouterr().out
+    assert rows()[0].extra["profile_arn"] == ARN
+
+
+@pytest.mark.parametrize("choice", ["", "0", "3", "x", EOFError, KeyboardInterrupt])
+def test_iam_invalid_or_cancelled_choice_saves_nothing(monkeypatch, env, choice):
+    fake_iam(monkeypatch)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+
+    def choose(_):
+        if not isinstance(choice, str):
+            raise choice
+        return choice
+
+    monkeypatch.setattr("builtins.input", choose)
+    with pytest.raises(KiroAuthError, match="profile"):
+        credentials.login(*IAM)
+    assert rows() == []
+
+
+def test_iam_headless_login_and_runtime_never_prompt_or_read_profile_env(monkeypatch, env):
+    creds = fake_iam(monkeypatch)
+    monkeypatch.setenv("KIRO_PROFILE_ARN", EU_ARN)
+    monkeypatch.setattr("builtins.input", lambda _: pytest.fail("unexpected profile prompt"))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    with pytest.raises(KiroAuthError, match="KIRO_PROFILE_ARN.*--profile-arn"):
+        credentials.login(*IAM)
+    assert rows() == []
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    with pytest.raises(KiroAuthError, match="hermes auth add kiro"):
+        client._ensure_profile_arn(creds)

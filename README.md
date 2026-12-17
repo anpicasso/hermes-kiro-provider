@@ -73,6 +73,14 @@ hermes auth add kiro
 
 Choose AWS Builder ID, corporate IAM Identity Center, Google or GitHub interactively. Google and GitHub show a URL and a code to enter in the browser; the plugin stores and refreshes the tokens in the Hermes credential pool. They use Kiro's undocumented desktop auth endpoints and always sign in to `us-east-1`. Provider-specific auth values are requested by the plugin because `hermes auth` intentionally does not add plugin-defined flags.
 
+For IAM Identity Center, a single Kiro profile is selected automatically. If several are available, choose a number in the terminal after device authorization. There is no default. To skip the profile prompt (required without a terminal when several profiles exist), supply an ARN returned for your account:
+
+```bash
+KIRO_PROFILE_ARN='arn:aws:codewhisperer:eu-central-1:123456789012:profile/team' hermes auth add kiro
+```
+
+The standalone `provider/commands.py login` accepts `--profile-arn <ARN>` instead. The plugin saves credentials only after validating the selection. Later requests use the saved profile, not the environment variable.
+
 Useful native commands:
 
 ```bash

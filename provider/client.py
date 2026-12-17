@@ -24,7 +24,7 @@ from capabilities import (
     prompt_caching_limits,
     record_prompt_caching_capabilities,
 )
-from credentials import KiroAuthError, get_credentials, profile_regions, remember_profile_arn, runtime_region
+from credentials import KiroAuthError, get_credentials, profile_regions, prompt_profile_arn, remember_profile_arn, runtime_region
 from transport import KiroHTTPError, request, request_json
 from translate import body_has_cache_points, build_request, conversation_id_for_scope, strip_cache_points
 
@@ -434,9 +434,9 @@ def _profiles_in_region(creds, region: str) -> list[str]:
     raise KiroAuthError("Kiro profile discovery exceeded 10 pages")
 
 
-def _ensure_profile_arn(creds) -> str:
+def _ensure_profile_arn(creds, *, profile_arn: str | None = None, interactive: bool = False) -> str:
     """Discover the IdC profile once; Builder ID must not make this denied call."""
-    if creds.profile_arn:
+    if creds.profile_arn and profile_arn is None:
         return creds.profile_arn
     if getattr(creds, "is_builder_id", False):
         return ""
@@ -447,12 +447,21 @@ def _ensure_profile_arn(creds) -> str:
         profiles.update(_profiles_in_region(creds, region))
     if not profiles:
         raise KiroAuthError(f"Kiro returned no profile ARN for this IAM Identity Center login in {' or '.join(regions)}")
-    if len(profiles) > 1:
-        raise KiroAuthError("Multiple Kiro enterprise profiles found; import a credential with an explicit profileArn")
-    arn = next(iter(profiles))
-    creds.profile_arn = arn
+    if profile_arn is not None:
+        if profile_arn not in profiles:
+            raise KiroAuthError("The requested Kiro profile ARN is not available for this IAM Identity Center login.")
+    elif len(profiles) == 1:
+        profile_arn = next(iter(profiles))
+    elif interactive:
+        profile_arn = prompt_profile_arn(profiles)
+    else:
+        raise KiroAuthError(
+            "Multiple Kiro enterprise profiles found; run `hermes auth add kiro` in a terminal, "
+            "set KIRO_PROFILE_ARN for that command, or use `commands.py login --profile-arn <ARN>`."
+        )
+    creds.profile_arn = profile_arn
     remember_profile_arn(creds)
-    return arn
+    return profile_arn
 
 
 def _token_usage(token_usage: dict) -> SimpleNamespace:
@@ -683,7 +692,10 @@ class KiroClient:
 
         buffer = EventStreamBuffer()
         try:
-            while raw := response.read(8192):
+            # read1 returns as soon as any bytes arrive; read(n) can block until n bytes or EOF,
+            # which holds back small reasoning/text frames on a slow model.
+            read = getattr(response, "read1", None) or response.read
+            while raw := read(8192):
                 buffer.add_data(raw)
                 while True:
                     try:
@@ -760,6 +772,9 @@ class KiroClient:
             if event == "assistantResponseEvent" and isinstance(data.get("content"), str) and data["content"]:
                 yield _chunk(model, {"role": "assistant" if not sent else None, "content": data["content"]})
                 sent = True
+            elif event == "reasoningContentEvent" and isinstance(data.get("text"), str) and data["text"]:
+                # Reasoning is neither content nor a completed reply: it does not set `sent`.
+                yield _chunk(model, {"reasoning_content": data["text"]})
             elif event == "toolUseEvent":
                 self._add_tool_event(calls, data)
             elif event in {"metadataEvent", "messageMetadataEvent"}:
@@ -786,6 +801,7 @@ class KiroClient:
 
     def _complete(self, model: str, body: dict) -> _AwaitableResponse:
         text: list[str] = []
+        reasoning: list[str] = []
         tool_calls: list[SimpleNamespace] = []
         finish = "stop"
         usage = None
@@ -799,8 +815,11 @@ class KiroClient:
             delta = choice.delta
             if content := getattr(delta, "content", None):
                 text.append(content)
+            if thought := getattr(delta, "reasoning_content", None):
+                reasoning.append(thought)
             tool_calls.extend(getattr(delta, "tool_calls", None) or [])
             finish = choice.finish_reason or finish
-        message = SimpleNamespace(role="assistant", content="".join(text) or None, tool_calls=tool_calls or None, reasoning=None, reasoning_content=None, reasoning_details=None)
+        thinking = "".join(reasoning) or None
+        message = SimpleNamespace(role="assistant", content="".join(text) or None, tool_calls=tool_calls or None, reasoning=thinking, reasoning_content=thinking, reasoning_details=None)
         usage = usage or _token_usage({})
         return _AwaitableResponse(model=model, choices=[SimpleNamespace(index=0, message=message, finish_reason=finish)], usage=usage)
