@@ -19,7 +19,7 @@ from capabilities import (
     additional_model_request_fields_supported,
     mark_additional_model_request_fields_unsupported,
 )
-from credentials import KiroAuthError, get_credentials, profile_regions, remember_profile_arn, runtime_region
+from credentials import KiroAuthError, get_credentials, profile_regions, prompt_profile_arn, remember_profile_arn, runtime_region
 from transport import KiroHTTPError, request, request_json
 from translate import build_request
 
@@ -419,9 +419,9 @@ def _profiles_in_region(creds, region: str) -> list[str]:
     raise KiroAuthError("Kiro profile discovery exceeded 10 pages")
 
 
-def _ensure_profile_arn(creds) -> str:
+def _ensure_profile_arn(creds, *, profile_arn: str | None = None, interactive: bool = False) -> str:
     """Discover the IdC profile once; Builder ID must not make this denied call."""
-    if creds.profile_arn:
+    if creds.profile_arn and profile_arn is None:
         return creds.profile_arn
     if getattr(creds, "is_builder_id", False):
         return ""
@@ -432,12 +432,21 @@ def _ensure_profile_arn(creds) -> str:
         profiles.update(_profiles_in_region(creds, region))
     if not profiles:
         raise KiroAuthError(f"Kiro returned no profile ARN for this IAM Identity Center login in {' or '.join(regions)}")
-    if len(profiles) > 1:
-        raise KiroAuthError("Multiple Kiro enterprise profiles found; import a credential with an explicit profileArn")
-    arn = next(iter(profiles))
-    creds.profile_arn = arn
+    if profile_arn is not None:
+        if profile_arn not in profiles:
+            raise KiroAuthError("The requested Kiro profile ARN is not available for this IAM Identity Center login.")
+    elif len(profiles) == 1:
+        profile_arn = next(iter(profiles))
+    elif interactive:
+        profile_arn = prompt_profile_arn(profiles)
+    else:
+        raise KiroAuthError(
+            "Multiple Kiro enterprise profiles found; run `hermes auth add kiro` in a terminal, "
+            "set KIRO_PROFILE_ARN for that command, or use `commands.py login --profile-arn <ARN>`."
+        )
+    creds.profile_arn = profile_arn
     remember_profile_arn(creds)
-    return arn
+    return profile_arn
 
 
 def _token_usage(token_usage: dict) -> SimpleNamespace:

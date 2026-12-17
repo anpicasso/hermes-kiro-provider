@@ -32,6 +32,7 @@ def setup_parser(parser) -> None:
     login_parser.add_argument(
         "--region", help="IAM Identity Center region (ignored for Google and GitHub); omit for interactive setup"
     )
+    login_parser.add_argument("--profile-arn", help="Kiro profile ARN for IAM Identity Center login")
     sub.add_parser("status", help="Show Kiro login status")
     sub.add_parser("usage", help="Show Kiro usage allowances")
     logout_parser = sub.add_parser("logout", help="Forget Hermes' native Kiro login")
@@ -42,7 +43,7 @@ def handle(args) -> None:
     command = getattr(args, "kiro_command", "status")
     if command == "login":
         from credentials import login, prompt_login_inputs
-        login(*prompt_login_inputs(args.start_url, args.region))
+        login(*prompt_login_inputs(args.start_url, args.region), profile_arn=args.profile_arn)
         print("Kiro login saved. New CLI chats can use it immediately; restart only a running Hermes gateway.")
         return
     if command == "usage":
