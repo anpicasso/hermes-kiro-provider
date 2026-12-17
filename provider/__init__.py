@@ -1,21 +1,16 @@
 """Native Kiro provider for Hermes."""
 from __future__ import annotations
 
-import sys
 import time
 from pathlib import Path
 
 from providers import register_provider
 from providers.base import ProviderProfile
 
-_HERE = Path(__file__).resolve().parent
-if str(_HERE) not in sys.path:
-    sys.path.insert(0, str(_HERE))
-
-from client import KiroClient, build_usage_snapshot, get_usage_limits, list_model_ids  # noqa: E402
-from credentials import auth_handler, refresh_credential, state_dir  # noqa: E402
+from .client import KiroClient, build_usage_snapshot, get_usage_limits, list_model_ids
+from .credentials import auth_handler, refresh_credential, state_dir
 # Rotation-stable Kiro conversationId; Kiro routes GPT/Grok/Kimi prompt caches by it.
-from translate import conversation_id_for_scope as _conversation_id_for_scope  # noqa: E402
+from .translate import conversation_id_for_scope as _conversation_id_for_scope
 
 _FALLBACK_MODELS = ("claude-sonnet-4.5", "claude-haiku-4.5", "gpt-5.6-terra")
 _CATALOG_MODELS: dict[Path, tuple[float, tuple[str, ...]]] = {}

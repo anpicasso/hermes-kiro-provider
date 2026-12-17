@@ -16,17 +16,30 @@ import uuid
 from types import SimpleNamespace
 from typing import Any, Iterator
 
-from capabilities import (
-    additional_model_request_fields_supported,
-    cache_point_supported,
-    mark_additional_model_request_fields_unsupported,
-    mark_cache_point_unsupported,
-    prompt_caching_limits,
-    record_prompt_caching_capabilities,
-)
-from credentials import KiroAuthError, get_credentials, profile_regions, prompt_profile_arn, remember_profile_arn, runtime_region
-from transport import KiroHTTPError, request, request_json
-from translate import body_has_cache_points, build_request, conversation_id_for_scope, strip_cache_points
+if __package__:
+    from .capabilities import (
+        additional_model_request_fields_supported,
+        cache_point_supported,
+        mark_additional_model_request_fields_unsupported,
+        mark_cache_point_unsupported,
+        prompt_caching_limits,
+        record_prompt_caching_capabilities,
+    )
+    from .credentials import KiroAuthError, get_credentials, profile_regions, prompt_profile_arn, remember_profile_arn, runtime_region
+    from .transport import KiroHTTPError, request, request_json
+    from .translate import body_has_cache_points, build_request, conversation_id_for_scope, strip_cache_points
+else:  # Standalone recovery scripts run without importing the provider package.
+    from capabilities import (
+        additional_model_request_fields_supported,
+        cache_point_supported,
+        mark_additional_model_request_fields_unsupported,
+        mark_cache_point_unsupported,
+        prompt_caching_limits,
+        record_prompt_caching_capabilities,
+    )
+    from credentials import KiroAuthError, get_credentials, profile_regions, prompt_profile_arn, remember_profile_arn, runtime_region
+    from transport import KiroHTTPError, request, request_json
+    from translate import body_has_cache_points, build_request, conversation_id_for_scope, strip_cache_points
 
 _FALLBACK = ("claude-sonnet-4.5", "claude-haiku-4.5", "gpt-5.6-terra")
 _LOG = logging.getLogger(__name__)

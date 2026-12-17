@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented here.
 
+## [1.3.1] - 2026-12-17
+
+### Fixed
+
+- Load Kiro modules from their own plugin package so a running gateway can upgrade from v1.2.2 and serve profiles with different versions without mixing their clients or auth handlers.
+
 ## [1.3.0] - 2026-12-17
 
 ### Added

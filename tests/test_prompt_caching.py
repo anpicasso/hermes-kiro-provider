@@ -5,17 +5,13 @@ import asyncio
 import json
 import sys
 import uuid
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).parents[1] / "provider"))
-
-import client
-import credentials
-from credentials import KiroAuthError
-from translate import body_has_cache_points, build_request, strip_cache_points
+from provider import client, credentials
+from provider.credentials import KiroAuthError
+from provider.translate import body_has_cache_points, build_request, strip_cache_points
 
 CP = {"cachePoint": {"type": "default"}}
 CP_VALUE = {"type": "default"}

@@ -14,13 +14,10 @@ from types import SimpleNamespace
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).parents[1] / "provider"))
-
-import client
-import credentials
-from credentials import BUILDER_ID_START_URL, KiroAuthError, _next_login_choice, prompt_login_inputs, runtime_region, validate_start_url
+from provider import capabilities, client, credentials
+from provider.credentials import BUILDER_ID_START_URL, KiroAuthError, _next_login_choice, prompt_login_inputs, runtime_region, validate_start_url
 from hermes_cli.auth_constants import AuthError
-from translate import build_request
+from provider.translate import build_request
 
 
 def _register_local_profile():
@@ -269,8 +266,12 @@ def guarded_import(name, *args, **kwargs):
         raise ModuleNotFoundError(f"No module named '{{name}}'")
     return real_import(name, *args, **kwargs)
 builtins.__import__ = guarded_import
+# A different provider version can already own these names during a hot reload.
+for name in ("client", "credentials", "translate", "capabilities", "transport"):
+    sys.modules[name] = None
 import provider
 assert provider.profile.name == "kiro"
+assert provider.KiroClient.__module__ == "provider.client"
 """
     result = subprocess.run(
         [sys.executable, "-I", "-c", script],
@@ -285,7 +286,7 @@ def test_new_model_catalog_fetches_and_falls_back_when_empty(monkeypatch, tmp_pa
     import provider
 
     assert provider.profile.fallback_models  # non-empty fallback tuple exists
-    monkeypatch.setattr(client, "list_model_ids", lambda: [])
+    monkeypatch.setattr(provider, "list_model_ids", lambda: [])
     assert provider.profile.fetch_models() == list(provider.profile.fallback_models)
 
 
@@ -1065,8 +1066,6 @@ def test_schema_sanitizer_preserves_property_names_and_const_payloads():
 def test_unsupported_additional_fields_are_cached_and_retried_once(monkeypatch, tmp_path, message):
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
-    import capabilities
-
     token = set_hermes_home_override(tmp_path / "profile")
     try:
         instance = client.KiroClient()
@@ -1093,8 +1092,6 @@ def test_unsupported_additional_fields_are_cached_and_retried_once(monkeypatch, 
 
 def test_cached_model_omits_additional_fields_for_sync_async_and_stream(monkeypatch, tmp_path):
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-
-    import capabilities
 
     token = set_hermes_home_override(tmp_path / "profile")
     try:
@@ -1127,8 +1124,6 @@ def test_cached_model_omits_additional_fields_for_sync_async_and_stream(monkeypa
 def test_capability_cache_persists_across_module_restart_and_profiles(monkeypatch, tmp_path):
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
-    import capabilities
-
     alpha = tmp_path / "profiles" / "alpha"
     beta = tmp_path / "profiles" / "beta"
     alpha_token = set_hermes_home_override(alpha)
@@ -1137,8 +1132,8 @@ def test_capability_cache_persists_across_module_restart_and_profiles(monkeypatc
         cache_file = credentials.state_dir() / "model-capabilities.json"
         assert cache_file.exists()
         assert "minimax-m2.5" in cache_file.read_text()
-        del sys.modules["capabilities"]
-        import capabilities as restarted_capabilities
+        from importlib import reload
+        restarted_capabilities = reload(capabilities)
         assert restarted_capabilities.additional_model_request_fields_supported("minimax-m2.5") is False
 
         beta_token = set_hermes_home_override(beta)
@@ -1153,8 +1148,6 @@ def test_capability_cache_persists_across_module_restart_and_profiles(monkeypatc
 
 def test_unrelated_400_is_not_cached_or_retried(monkeypatch, tmp_path):
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-
-    import capabilities
 
     token = set_hermes_home_override(tmp_path / "profile")
     try:
@@ -1178,8 +1171,6 @@ def test_unrelated_400_is_not_cached_or_retried(monkeypatch, tmp_path):
 
 def test_compatible_models_keep_reasoning_fields(monkeypatch, tmp_path):
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-
-    import capabilities
 
     token = set_hermes_home_override(tmp_path / "profile")
     try:
@@ -1208,8 +1199,6 @@ def test_compatible_models_keep_reasoning_fields(monkeypatch, tmp_path):
 def test_invalid_capability_cache_schema_is_empty(payload, tmp_path):
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
-    import capabilities
-
     token = set_hermes_home_override(tmp_path / "profile")
     try:
         cache_file = credentials.state_dir() / "model-capabilities.json"
@@ -1222,8 +1211,6 @@ def test_invalid_capability_cache_schema_is_empty(payload, tmp_path):
 
 def test_capability_cache_hits_memory_and_invalidates_external_changes(monkeypatch, tmp_path):
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-
-    import capabilities
 
     token = set_hermes_home_override(tmp_path / "profile")
     try:
@@ -1258,8 +1245,6 @@ def test_capability_cache_hits_memory_and_invalidates_external_changes(monkeypat
 def test_cache_io_failures_do_not_abort_capability_fallback(monkeypatch, tmp_path, failure):
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
-    import capabilities
-
     token = set_hermes_home_override(tmp_path / "profile")
     try:
         instance = client.KiroClient()
@@ -1293,8 +1278,6 @@ def test_cache_io_failures_do_not_abort_capability_fallback(monkeypatch, tmp_pat
 
 def test_concurrent_capability_updates_keep_all_models(monkeypatch, tmp_path):
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-
-    import capabilities
 
     token = set_hermes_home_override(tmp_path / "profile")
     try:
@@ -1698,7 +1681,7 @@ def fake_iam(monkeypatch, eu=EU_ARN):
 
 @pytest.mark.parametrize("entrypoint", ["native", "standalone", "single"])
 def test_iam_login_selects_without_prompting(monkeypatch, env, entrypoint):
-    import commands
+    from provider import commands
 
     fake_iam(monkeypatch, eu=None if entrypoint == "single" else EU_ARN)
     monkeypatch.setattr("builtins.input", lambda _: pytest.fail("unexpected profile prompt"))

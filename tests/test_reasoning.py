@@ -1,16 +1,12 @@
 from __future__ import annotations
 
 import struct
-import sys
 import zlib
-from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).parents[1] / "provider"))
-
-import client
-from credentials import KiroAuthError
+from provider import client
+from provider.credentials import KiroAuthError
 
 
 def _stream_with(monkeypatch, events):

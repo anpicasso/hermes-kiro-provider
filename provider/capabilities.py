@@ -11,7 +11,10 @@ from pathlib import Path
 from threading import RLock
 from typing import Iterator
 
-from credentials import state_dir
+if __package__:
+    from .credentials import state_dir
+else:  # Standalone recovery scripts run without importing the provider package.
+    from credentials import state_dir
 
 try:
     import fcntl

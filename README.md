@@ -114,4 +114,6 @@ PYTHONPATH="$HOME/.hermes/hermes-agent:provider" \
 hermes plugins doctor ./provider --ci
 ```
 
-Kiro is an undocumented private API. Use your own entitlement; never commit credentials.
+## Data sent to Kiro
+
+Kiro is an undocumented private API. The plugin identifies itself as the Kiro IDE in request headers and includes a machine ID hashed from the client ID or access token. Inference sends prompts, tool definitions and results, inline images and the conversation ID to Kiro. Use your own entitlement; never commit credentials.
