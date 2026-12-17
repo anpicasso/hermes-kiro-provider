@@ -323,8 +323,7 @@ def test_native_profile_declares_auth_catalog_and_capabilities(monkeypatch):
     assert provider.profile.model_capabilities.get("unlisted-family-1")["supports_vision"] is False
     assert provider.profile.model_capabilities.get("auto")["supports_vision"] is True
     monkeypatch.setattr(provider, "list_model_ids", lambda: ["live-model"])
-    monkeypatch.setattr(provider, "_CATALOG_AT", 0.0)
-    monkeypatch.setattr(provider, "_CATALOG_MODELS", provider._FALLBACK_MODELS)
+    monkeypatch.setattr(provider, "_CATALOG_MODELS", {})
     assert provider.profile.fetch_models() == ["live-model"]
     assert provider_model_ids("kiro") == ["live-model"]
 

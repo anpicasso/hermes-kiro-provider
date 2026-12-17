@@ -8,6 +8,7 @@ import json
 import logging
 import math
 import platform
+import re
 import time
 from datetime import datetime, timezone
 import urllib.parse
@@ -17,11 +18,15 @@ from typing import Any, Iterator
 
 from capabilities import (
     additional_model_request_fields_supported,
+    cache_point_supported,
     mark_additional_model_request_fields_unsupported,
+    mark_cache_point_unsupported,
+    prompt_caching_limits,
+    record_prompt_caching_capabilities,
 )
 from credentials import KiroAuthError, get_credentials, profile_regions, prompt_profile_arn, remember_profile_arn, runtime_region
 from transport import KiroHTTPError, request, request_json
-from translate import build_request
+from translate import body_has_cache_points, build_request, conversation_id_for_scope, strip_cache_points
 
 _FALLBACK = ("claude-sonnet-4.5", "claude-haiku-4.5", "gpt-5.6-terra")
 _LOG = logging.getLogger(__name__)
@@ -93,28 +98,37 @@ def _model_id(body: dict) -> str:
     return model if isinstance(model, str) else ""
 
 
-def _rejects_additional_model_request_fields(exc: KiroHTTPError) -> bool:
+def _strings(value: Any) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item)
+
+
+def _invalid_body_mentions(exc: KiroHTTPError, *needles: str) -> bool:
+    """True for a 400 REQUEST_BODY_INVALID whose text contains any of ``needles`` (case-folded)."""
     if exc.status != 400:
         return False
     try:
         payload = json.loads(exc.body)
     except (TypeError, ValueError):
         return False
-
-    def strings(value: Any) -> Iterator[str]:
-        if isinstance(value, str):
-            yield value
-        elif isinstance(value, dict):
-            for item in value.values():
-                yield from strings(item)
-        elif isinstance(value, list):
-            for item in value:
-                yield from strings(item)
-
-    values = list(strings(payload))
+    values = list(_strings(payload))
     return "REQUEST_BODY_INVALID" in values and any(
-        _ADDITIONAL_FIELDS_KEY in value.casefold() for value in values
+        needle in value.casefold() for value in values for needle in needles
     )
+
+
+def _rejects_additional_model_request_fields(exc: KiroHTTPError) -> bool:
+    return _invalid_body_mentions(exc, _ADDITIONAL_FIELDS_KEY)
+
+
+def _rejects_cache_point(exc: KiroHTTPError) -> bool:
+    return _invalid_body_mentions(exc, "cachepoint", "cache_point")
 
 
 # Kiro's client-version gate (raised 2026-11-09) rejects requests whose identity does not
@@ -196,6 +210,7 @@ def list_model_ids() -> list[str]:
         if profile_arn:
             query["profileArn"] = profile_arn
         data = _rest(creds, "ListAvailableModels", query)
+        record_prompt_caching_capabilities(data.get("models") or [])
         models = [str(m["modelId"]) for m in data.get("models") or [] if isinstance(m, dict) and isinstance(m.get("modelId"), str)]
         if not models:
             _LOG.warning("Kiro returned no models; using the built-in fallback list.")
@@ -623,12 +638,26 @@ class KiroClient:
         retried_auth = False
         retried_without_additional_fields = False
         retried_adaptive_thinking = False
+        cache_retry = False
+        unsupported_model = ""
         while True:
             try:
                 opened = self._open(body, force_refresh=retried_auth, stale_access_token=stale_access_token)
                 response, stale_access_token = opened if isinstance(opened, tuple) else (opened, "")
                 break
             except KiroHTTPError as exc:
+                if not cache_retry and _rejects_cache_point(exc) and body_has_cache_points(body):
+                    # A size or placement error is about this request, not the model.
+                    payload = json.loads(exc.body)
+                    message = payload.get("message") if isinstance(payload, dict) else None
+                    if isinstance(message, str) and re.search(
+                        r"\b(?:unknown|unexpected|unrecognized|unsupported) (?:field|property|member) ['\"]?cache_?point\b",
+                        message, re.I,
+                    ):
+                        unsupported_model = _model_id(body)
+                    body = strip_cache_points(body)
+                    cache_retry = True
+                    continue
                 fields = body.get("additionalModelRequestFields")
                 if (
                     not retried_adaptive_thinking
@@ -681,16 +710,29 @@ class KiroClient:
                         payload = {}
                     if isinstance(payload, dict):
                         yield str(event.headers.get(":event-type") or ""), payload
+            if unsupported_model:
+                mark_cache_point_unsupported(unsupported_model)
         finally:
             release = getattr(response, "release_conn", None)
             if release:
                 release()
 
-    def _create(self, *, model: str, messages: list[dict], stream: bool = False, tools: Any = None, extra_body: dict | None = None, **_: Any):
+    def _create(self, *, model: str, messages: list[dict], stream: bool = False, tools: Any = None, extra_body: dict | None = None, prompt_cache_key: str | None = None, **_: Any):
         effort = _kiro_reasoning_fields(model, (extra_body or {}).get("reasoning"))
         if effort and not additional_model_request_fields_supported(model):
             effort = None
-        body = build_request(messages, tools, model, effort)
+        extra = extra_body or {}
+        conversation_id = extra.get("conversation_id")
+        if not isinstance(conversation_id, str) or not conversation_id.strip():
+            scope = prompt_cache_key if isinstance(prompt_cache_key, str) and prompt_cache_key.strip() else extra.get("prompt_cache_key")
+            conversation_id = conversation_id_for_scope(scope.strip()) if isinstance(scope, str) and scope.strip() else None
+        max_checkpoints, min_tokens = prompt_caching_limits(model)
+        body = build_request(
+            messages, tools, model, effort, conversation_id,
+            cache_point=cache_point_supported(model) and max_checkpoints > 0,
+            max_cache_checkpoints=max_checkpoints,
+            min_cache_tokens=min_tokens,
+        )
         if stream:
             return self._stream(model, body)
         try:
