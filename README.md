@@ -21,24 +21,6 @@ flowchart LR
     T --> K[Kiro APIs\nstream · models · usage]
 ```
 
-## ⚠️ v1.0.0 requires signing in again
-
-v1.0.0 removes compatibility with credentials created by earlier releases. After upgrading, replace each profile's existing Kiro login:
-
-```bash
-hermes auth logout kiro
-hermes auth add kiro
-```
-
-For a named profile:
-
-```bash
-hermes --profile work auth logout kiro
-hermes --profile work auth add kiro
-```
-
-The plugin no longer reads the old `$HERMES_HOME/kiro/credentials.json` file, the `KIRO_AUTH` sentinel, or repairs pre-v1.0 credential-pool rows.
-
 ## Install
 
 Use Hermes' built-in plugin installer (Hermes Agent 0.23.1 or newer):
