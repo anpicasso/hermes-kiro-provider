@@ -186,7 +186,7 @@ def _place_cache_points(user: dict, history: list[dict], specs: list[dict], max_
         if budget > 0 and tools_chars + _chars(history) >= threshold:
             _history_message(history[-1])["cachePoint"] = dict(_CACHE_POINT)
             budget -= 1
-            if budget > 0 and len(history) >= 3:
+            if budget > 0 and len(history) >= 3 and tools_chars + _chars(history[:-2]) >= threshold:
                 _history_message(history[-3])["cachePoint"] = dict(_CACHE_POINT)
             elif budget > 0 and len(history) == 2:
                 first = _history_message(history[0])

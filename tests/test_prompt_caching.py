@@ -609,3 +609,74 @@ def test_strip_cache_points_keeps_tool_schema_properties_named_cache_point():
     schema = stripped["conversationState"]["currentMessage"]["userInputMessage"]["userInputMessageContext"]["tools"]
     assert len(schema) == 1
     assert schema[0]["toolSpecification"]["inputSchema"]["json"]["properties"] == {"cachePoint": {"type": "string"}}
+
+
+def test_top_level_prompt_cache_key(profile_home):
+    instance = client.KiroClient()
+    kwargs = dict(model="gpt-5.6-terra", messages=_conversation(1), prompt_cache_key="scope")
+    assert _conversation_id(_create_bodies(instance, **kwargs)[0]) == _expected_id("scope")
+    body = _create_bodies(instance, **kwargs, extra_body={"conversation_id": "explicit"})[0]
+    assert _conversation_id(body) == "explicit"
+
+
+def test_sliding_anchor_checks_its_own_prefix():
+    messages = _conversation(5, 2)
+    messages[2]["content"] = "x" * 5000
+    assert _marked(_build(messages, cache_point=True, min_cache_tokens=1024)) == ["history[3]"]
+
+
+def test_catalog_follows_profile(profile_home, tmp_path, monkeypatch):
+    import provider
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    caps = profile_home
+    monkeypatch.setattr(provider, "list_model_ids", lambda: [credentials.state_dir().parent.name])
+    caps.record_prompt_caching_capabilities([{"modelId": "a", "promptCaching": {"supportsPromptCaching": False}}])
+    assert provider.profile.fallback_models == ("profile",)
+    other = tmp_path / "other"
+    other.mkdir()
+    token = set_hermes_home_override(other)
+    try:
+        assert caps.cache_point_supported("a")
+        assert provider.profile.fallback_models == ("other",)
+        caps.record_prompt_caching_capabilities([{"modelId": "a", "promptCaching": {"supportsPromptCaching": True}}])
+    finally:
+        reset_hermes_home_override(token)
+    assert not caps.cache_point_supported("a")
+    assert provider.profile.fallback_models == ("profile",)
+
+
+def test_new_catalog_can_restore_support_and_respects_zero_budget(profile_home):
+    caps = profile_home
+    catalog = [{"modelId": "a", "promptCaching": {"supportsPromptCaching": True}},
+               {"modelId": "b", "promptCaching": {"supportsPromptCaching": True, "maximumCacheCheckpointsPerRequest": 0}}]
+    caps.record_prompt_caching_capabilities(catalog)
+    caps.mark_cache_point_unsupported("a")
+    assert not caps.cache_point_supported("a")
+    caps.record_prompt_caching_capabilities(catalog)
+    caps._MEMORY.clear()
+    assert caps.cache_point_supported("a")
+    assert caps.prompt_caching_limits("b")[0] == 0
+
+
+@pytest.mark.parametrize("failure", ["open", "read", "short"])
+def test_no_model_veto_for_failed_retry_or_short_prefix(profile_home, monkeypatch, failure):
+    instance = client.KiroClient()
+    attempts = []
+
+    def fake_open(body, **_):
+        attempts.append(body_has_cache_points(body))
+        if attempts[-1] or failure == "open":
+            raise _reject("cachePoint prefix below minimum tokens" if failure == "short" else "Unknown field cachePoint")
+        if failure == "read":
+            return SimpleNamespace(read=lambda _: (_ for _ in ()).throw(OSError("stream failed")))
+        return _ok_response()
+
+    monkeypatch.setattr(instance, "_open", fake_open)
+    if failure != "short":
+        with pytest.raises(KiroAuthError if failure == "open" else OSError):
+            list(instance._events(_cacheable_body()))
+    else:
+        assert list(instance._events(_cacheable_body())) == []
+    assert attempts == [True, False]
+    assert profile_home.cache_point_supported("claude-sonnet-5.5")

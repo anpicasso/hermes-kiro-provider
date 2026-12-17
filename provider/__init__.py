@@ -13,13 +13,12 @@ if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
 
 from client import KiroClient, build_usage_snapshot, get_usage_limits, list_model_ids  # noqa: E402
-from credentials import auth_handler, refresh_credential  # noqa: E402
+from credentials import auth_handler, refresh_credential, state_dir  # noqa: E402
 # Rotation-stable Kiro conversationId; Kiro routes GPT/Grok/Kimi prompt caches by it.
 from translate import conversation_id_for_scope as _conversation_id_for_scope  # noqa: E402
 
 _FALLBACK_MODELS = ("claude-sonnet-4.5", "claude-haiku-4.5", "gpt-5.6-terra")
-_CATALOG_MODELS = _FALLBACK_MODELS
-_CATALOG_AT = 0.0
+_CATALOG_MODELS: dict[Path, tuple[float, tuple[str, ...]]] = {}
 # Kiro rejects image blocks for its open-weight families; unknown ids default to
 # text-only so Hermes summarizes the image instead of sending a block Kiro 400s.
 _VISION_PREFIXES = ("claude", "gpt")
@@ -47,15 +46,15 @@ _MODEL_CAPABILITIES = _ModelCapabilities(
 
 def _catalog_models() -> tuple[str, ...]:
     """Cache the live catalog while keeping offline picker fallbacks."""
-    global _CATALOG_MODELS, _CATALOG_AT
-    if time.monotonic() - _CATALOG_AT >= 300:
+    home = state_dir()
+    expires, models = _CATALOG_MODELS.get(home, (0.0, _FALLBACK_MODELS))
+    if time.monotonic() >= expires:
         try:
-            if models := tuple(list_model_ids()):
-                _CATALOG_MODELS = models
+            models = tuple(list_model_ids()) or models
         except Exception:
             pass
-        _CATALOG_AT = time.monotonic()
-    return _CATALOG_MODELS
+        _CATALOG_MODELS[home] = time.monotonic() + 300, models
+    return models
 
 
 class KiroProfile(ProviderProfile):
@@ -83,8 +82,7 @@ class KiroProfile(ProviderProfile):
 
     @fallback_models.setter
     def fallback_models(self, value: tuple[str, ...]) -> None:
-        global _CATALOG_MODELS
-        _CATALOG_MODELS = tuple(value or _FALLBACK_MODELS)
+        _CATALOG_MODELS[state_dir()] = 0.0, tuple(value or _FALLBACK_MODELS)
 
     def create_client(self, **kwargs):
         return KiroClient(**kwargs)

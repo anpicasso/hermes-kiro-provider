@@ -42,7 +42,7 @@ class _CacheEntry:
 
 _MEMORY: dict[Path, _CacheEntry] = {}
 # model id -> (supports caching, max checkpoints or None, min tokens or None), from ListAvailableModels.
-_CATALOG: dict[str, tuple[bool, int | None, int | None]] = {}
+_CATALOG: dict[Path, dict[str, tuple[bool, int | None, int | None]]] = {}
 
 
 def _cache_path() -> Path:
@@ -74,10 +74,6 @@ def _read_cache(path: Path) -> tuple[set[str], set[str]]:
         return set(models)
 
     return models_for(_KEY), models_for(_CACHE_POINT_KEY)
-
-
-def _read_unsupported_models(path: Path) -> set[str]:
-    return _read_cache(path)[0]
 
 
 def _entry(path: Path, signature: tuple[int, int, int] | None) -> _CacheEntry:
@@ -173,11 +169,13 @@ def _atomic_write(path: Path, models: set[str], cache_point_models: set[str] | N
             os.unlink(temporary)
 
 
-def _persist(path: Path) -> None:
+def _persist(path: Path, restored: frozenset[str] = frozenset()) -> None:
     """Merge disk and pending state for both capability sets and write them atomically."""
     with _write_lock(path):
-        models = _read_unsupported_models(path) | _unsupported_models(path)
-        cache_point_models = _read_cache(path)[1] | _cache_point_unsupported_models(path)
+        models, cache_point_models = _read_cache(path)
+        models |= _unsupported_models(path)
+        cache_point_models |= _cache_point_unsupported_models(path)
+        cache_point_models.difference_update(restored)
         _atomic_write(path, models, cache_point_models)
         _remember_persisted(path, models, cache_point_models)
 
@@ -220,31 +218,35 @@ def _positive_int(value: object) -> int | None:
 def record_prompt_caching_capabilities(models: list[dict]) -> None:
     """Remember each model's ``promptCaching`` block from ListAvailableModels (process memory only)."""
     found: dict[str, tuple[bool, int | None, int | None]] = {}
-    without_block: set[str] = set()
     for model in models or []:
         if not isinstance(model, dict) or not isinstance(model.get("modelId"), str) or not model["modelId"]:
             continue
         caching = model.get("promptCaching")
         if isinstance(caching, dict) and isinstance(caching.get("supportsPromptCaching"), bool):
             found[model["modelId"]] = (
-                caching["supportsPromptCaching"],
+                caching["supportsPromptCaching"] and caching.get("maximumCacheCheckpointsPerRequest") != 0,
                 _positive_int(caching.get("maximumCacheCheckpointsPerRequest")),
                 _positive_int(caching.get("minimumTokensPerCacheCheckpoint")),
             )
-        else:
-            without_block.add(model["modelId"])
+    path = _cache_path()
     with _LOCK:
-        for model_id in without_block:
-            _CATALOG.pop(model_id, None)
-        _CATALOG.update(found)
+        _CATALOG[path] = found
+        restored = frozenset(m for m in _cache_point_unsupported_models(path) if m in found and found[m][0])
+        if restored:
+            _MEMORY[path].cache_point_pending.difference_update(restored)
+            try:
+                _persist(path, restored)
+            except OSError:
+                _LOG.warning("Could not clear stale Kiro cachePoint rejections.")
 
 
 def cache_point_supported(model_id: str) -> bool:
     """Whether to send ``cachePoint`` blocks: a Kiro rejection wins, then the live catalog, then built-in defaults."""
-    if model_id in _cache_point_unsupported_models():
-        return False
+    path = _cache_path()
     with _LOCK:
-        known = _CATALOG.get(model_id)
+        if model_id in _cache_point_unsupported_models(path):
+            return False
+        known = _CATALOG.get(path, {}).get(model_id)
     if known is not None:
         return known[0]
     return model_id not in _BUILTIN_NO_CACHE
@@ -253,7 +255,7 @@ def cache_point_supported(model_id: str) -> bool:
 def prompt_caching_limits(model_id: str) -> tuple[int, int]:
     """Return ``(max_checkpoints, min_tokens)``; max is 0 when the model takes no cache checkpoints."""
     with _LOCK:
-        known = _CATALOG.get(model_id)
+        known = _CATALOG.get(_cache_path(), {}).get(model_id)
     max_checkpoints = _MAX_CHECKPOINTS
     min_tokens = _BUILTIN_MIN_TOKENS.get(model_id, _DEFAULT_MIN_TOKENS)
     if known is not None:
