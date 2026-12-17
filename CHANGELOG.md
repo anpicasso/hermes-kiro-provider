@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented here.
 
+## [1.3.0] - 2026-12-17
+
+### Added
+
+- Reuse a Kiro conversation ID within a Hermes session and mark eligible prompt prefixes. Respect per-model limits and retry without rejected checkpoints. Thanks @ericsandu (#16, #18).
+- Choose a verified IAM Identity Center profile at sign-in when several are available. Use the terminal picker, `KIRO_PROFILE_ARN` or the standalone `login --profile-arn` option (#14, #19).
+
+### Fixed
+
+- Keep `developer` and `system` instructions in order across turns, including tool results (#19).
+- Deliver small streaming frames promptly and keep reasoning separate from answer text in streaming and buffered responses. Thanks @ericsandu (#15, #17).
+
 ## [1.2.2] - 2026-11-27
 
 ### Fixed

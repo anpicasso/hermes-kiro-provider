@@ -98,6 +98,12 @@ hermes --profile work auth add kiro
 
 Then select Kiro for the main model or any auxiliary task through the normal Hermes model pickers. When Kiro is active, `/usage` uses the provider's native account-usage hook.
 
+## Prompt caching
+
+The plugin derives a stable Kiro `conversationId` from the Hermes cache scope or session. Calls without either get a fresh ID. For eligible models it marks long prefixes with `cachePoint`, estimating size at three characters per token. If Kiro specifically rejects the markers, the plugin retries once without them.
+
+Kiro decides whether to reuse a prefix. In our [three-turn comparison](https://github.com/anpicasso/hermes-kiro-provider/pull/18#issuecomment-7823234507), the stable ID reduced GPT-5.6 Terra credit use; markers alone did not. Claude Sonnet 5.5 already charged less for follow-ups. When Kiro omits `tokenUsage`, zero cached tokens in Hermes does not mean the request was billed at full price. The plugin never estimates cache hits from credits.
+
 ## Development
 
 ```bash
